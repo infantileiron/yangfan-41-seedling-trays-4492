@@ -8,10 +8,11 @@ from sqlalchemy import and_, or_, select, update
 from src.business.algorithm import analyze
 from src.business.profile import PROFILE
 from src.config.settings import ARTIFACTS, Session
-from src.constants.workflow import Stage
+from src.constants.workflow import Decision, Stage
 from src.models.base import new_id, utcnow
 from src.models.dataset import Dataset
 from src.models.run import Run
+from src.services import reviews
 from src.services.audit import record
 from src.services.exports import result_keys
 from src.utils.csv_data import render_csv
@@ -61,13 +62,33 @@ def verify_result(result):
     return result
 
 
+def preserved_allocations(db, run):
+    if run.prior_run_id is None:
+        return None
+    prior = db.get(Run, run.prior_run_id)
+    review = reviews.lookup(db, run.prior_run_id) if prior else None
+    if prior is None or review is None or review.decision != Decision.APPROVE.value:
+        raise ValueError("重算来源缺少已签发决定，无法保留原签发。")
+    approved = set(review.samples)
+    preserved = {
+        row["sample_id"]: row["allocated"]
+        for row in prior.result["rows"] if row["sample_id"] in approved and row["allocated"] > 0
+    }
+    current = {row["sample_id"] for row in db.get(Dataset, run.dataset_id).rows}
+    if set(preserved) - current:
+        raise ValueError("新数据缺少已签发盘，无法保留原签发，请回到提交环节核对数据版本。")
+    return preserved
+
+
 def execute(job):
     run_id, lease, parameter, rows = job
     artifact = None
     result = None
     error = None
     try:
-        result = verify_result(analyze(rows, parameter))
+        with Session() as db:
+            preserved = preserved_allocations(db, db.get(Run, run_id))
+        result = verify_result(analyze(rows, parameter, preserved))
         artifact = f"{run_id}-{lease}.csv"
         path = ARTIFACTS / artifact
         temporary = path.with_suffix(".tmp")

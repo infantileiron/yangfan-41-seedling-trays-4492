@@ -1,5 +1,5 @@
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from src.config.settings import Session
@@ -8,6 +8,7 @@ from src.models.review import Review
 from src.schemas.resources import review_view
 from src.services import runs
 from src.services.audit import record
+from src.services.quota import check_shift_quota
 
 
 def lookup(db, run_id):
@@ -22,6 +23,8 @@ def list_reviews():
 def sign(run_id, body, reviewer):
     with Session.begin() as db:
         run = runs.require(db, run_id)
+        # 以班次为锁键串行化并发签发，保证同班发出总量不超过备用池额度。
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"shift:{run.shift_id}"})
         if run.status != Stage.SUCCEEDED.value:
             raise HTTPException(409, "计算成功后才能签审。")
         if lookup(db, run_id) is not None:
@@ -32,6 +35,8 @@ def sign(run_id, body, reviewer):
             raise HTTPException(422, "签审样本不属于这次计算。")
         if body.decision == Decision.APPROVE and not samples:
             raise HTTPException(422, "签发至少需要勾选一条结果。")
+        if body.decision == Decision.APPROVE:
+            check_shift_quota(db, run, samples)
         review = Review(run_id=run_id, decision=body.decision.value, samples=samples, note=body.note, reviewer=reviewer)
         db.add(review)
         record(db, reviewer, f"review_{body.decision.value}", run_id)

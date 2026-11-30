@@ -24,6 +24,8 @@ class RunRequest(Request):
     dataset_id: Annotated[str, StringConstraints(min_length=36, max_length=36)]
     label: Name
     parameter: FiniteFloat
+    shift_id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)] | None = None
+    prior_run_id: Annotated[str, StringConstraints(min_length=36, max_length=36)] | None = None
 
 
 class ReviewRequest(Request):
